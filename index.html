@@ -1828,7 +1828,16 @@
           confirmedRecord: 'নিশ্চিত রেকর্ড',
           estimateNote: 'হিসাবকৃত অনুমান',
           vsLastMonth: 'গত মাসের তুলনায়',
-          earmarkedNote: 'অ্যাকাউন্টের ভেতর সংরক্ষিত'
+          earmarkedNote: 'অ্যাকাউন্টের ভেতর সংরক্ষিত',
+          dailyAllowance: 'দৈনিক খরচের সীমা',
+          perDay: 'প্রতিদিন',
+          daysLeft: 'দিন বাকি',
+          dailySrcBudget: 'মাসিক বাজেট অনুযায়ী',
+          dailySrcIncome: 'মাসিক আয় অনুযায়ী',
+          dailySrcBalance: 'মোট উপলব্ধ ব্যালেন্স অনুযায়ী',
+          dailySrcNone: 'বাজেট বা আয় যোগ করুন',
+          dailyExceeded: 'সীমা অতিক্রম',
+          dailyMonthEnded: 'এই মাস শেষ হয়ে গেছে'
         },
         tx: {
           addTitle: 'নতুন লেনদেন',
@@ -2175,7 +2184,16 @@
           confirmedRecord: 'Confirmed record',
           estimateNote: 'Calculated estimate',
           vsLastMonth: 'vs last month',
-          earmarkedNote: 'Earmarked inside accounts'
+          earmarkedNote: 'Earmarked inside accounts',
+          dailyAllowance: 'Daily Spend Limit',
+          perDay: 'per day',
+          daysLeft: 'days left',
+          dailySrcBudget: 'Based on monthly budget',
+          dailySrcIncome: 'Based on monthly income',
+          dailySrcBalance: 'Based on available balance',
+          dailySrcNone: 'Add income or set a budget',
+          dailyExceeded: 'Exceeded by',
+          dailyMonthEnded: 'This month has ended'
         },
         tx: {
           addTitle: 'Add Transaction',
@@ -3742,6 +3760,35 @@
         ? `${formatNumber(((monthTotals.expense - prevMonthTotals.expense) / prevMonthTotals.expense) * 100, 0)}% ${t('dash.vsLastMonth')}`
         : t('dash.thisMonth');
 
+      // Running month daily spend allowance calculation
+      const todayIso = todayISO();
+      const realMonth = monthKey(todayIso);
+      const totalMonthDays = daysInMonth(ym);
+      const remainingDays = ym === realMonth
+        ? Math.max(1, totalMonthDays - Number(todayIso.slice(8, 10)) + 1)
+        : (ym > realMonth ? totalMonthDays : 0);
+
+      const overallBudget = appState.budgets.find(b => !b.archived && b.scope === 'overall' && b.period === 'monthly');
+      let spendableRem = 0;
+      let dailySourceLabel = t('dash.dailySrcNone');
+      if (overallBudget) {
+        spendableRem = computeBudgetUsage(overallBudget, ym).remaining;
+        dailySourceLabel = t('dash.dailySrcBudget');
+      } else if (monthTotals.income > 0) {
+        spendableRem = fromPoisha(toPoisha(monthTotals.income) - toPoisha(monthTotals.expense));
+        dailySourceLabel = t('dash.dailySrcIncome');
+      } else if (totalBalance > 0) {
+        spendableRem = Math.max(0, fromPoisha(toPoisha(totalBalance) - toPoisha(goalTotals.totalEarmarked)));
+        dailySourceLabel = t('dash.dailySrcBalance');
+      }
+      const dailyLimit = remainingDays > 0 ? Math.max(0, fromPoisha(Math.floor(toPoisha(Math.max(0, spendableRem)) / remainingDays))) : 0;
+      const dailyExceeded = spendableRem < -0.009;
+      const dailyMetaText = remainingDays === 0
+        ? t('dash.dailyMonthEnded')
+        : (dailyExceeded
+          ? `${dailySourceLabel} · ${t('dash.dailyExceeded')} ${fmtMoney(Math.abs(spendableRem))}`
+          : `${dailySourceLabel} · ${localizeDigits(remainingDays)} ${t('dash.daysLeft')} · ${t('common.remaining')} ${fmtMoney(spendableRem)}`);
+
       root.innerHTML = `
         <div class="stack view-enter">
           <!-- Hero Total Balance Card -->
@@ -3774,6 +3821,15 @@
               <div class="hero-meta-item">
                 <span class="hero-meta-label">${esc(t('dash.netCashFlow'))} (${esc(t('common.month'))})</span>
                 <span class="hero-meta-value num ${monthTotals.netFlow >= 0 ? 'text-income' : 'text-expense'}">${esc(fmtMoney(monthTotals.netFlow, { showSign: true }))}</span>
+              </div>
+            </div>
+            <div class="row-between" style="flex-wrap:wrap;gap:10px;margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08);">
+              <div>
+                <div class="hero-meta-label">${esc(t('dash.dailyAllowance'))} (${esc(fmtMonthYear(ym))})</div>
+                <div class="hint-text" style="margin-top:3px;">${esc(dailyMetaText)}</div>
+              </div>
+              <div class="num ${dailyExceeded ? 'text-expense' : 'text-accent'}" style="font-size:21px;font-weight:700;white-space:nowrap;">
+                ${esc(fmtMoney(dailyLimit))} <span style="font-size:12.5px;font-weight:500;color:var(--text-secondary);">/ ${esc(t('dash.perDay'))}</span>
               </div>
             </div>
           </section>
