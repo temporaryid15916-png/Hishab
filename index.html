@@ -16,7 +16,7 @@
   <meta name="apple-mobile-web-app-title" content="HISHAB" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/png" href="./icon.png" />
-  <link rel="apple-touch-icon" href="./icon.png" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <style>
     :root {
       color-scheme: dark;
@@ -1528,6 +1528,10 @@
       .text-expense { color: #b91c1c !important; }
       .chart-svg text { fill: #334155 !important; }
     }
+    :root[data-theme="light"]{color-scheme:light;--bg-canvas:#F7F8FA;--bg-sidebar:#fff;--bg-surface:#fff;--bg-surface-2:#F1F3F6;--bg-surface-3:#E8ECF0;--bg-glass:rgba(255,255,255,.94);--border-subtle:#E8ECF0;--border-strong:#D0D5DD;--accent:#16A36A;--accent-hover:#128656;--accent-text:#0B7A4B;--blue:#0369a1;--income:#15803d;--expense:#b91c1c;--warning:#a15c07;--danger:#c62828;--text-primary:#17212B;--text-secondary:#667085;--text-tertiary:#667085;--shadow-sm:0 1px 6px rgba(16,24,40,.07);--shadow-md:0 8px 24px rgba(16,24,40,.1);--shadow-lg:0 16px 48px rgba(16,24,40,.16)}
+    :root[data-theme="light"] :is(.card,.modal,[class*="hero"],[class*="sheet"],[class*="toast"],[class*="lock"]){background-image:none;background-color:var(--bg-surface);color:var(--text-primary)}
+    :root[data-theme="light"] :is(.input,.select,.textarea,select,input,textarea){background-color:#fff;color:#17212B;border-color:#D0D5DD}
+    :root[data-theme="light"] [style*="#fca5a5"]{color:var(--danger)!important}
   </style>
 </head>
 <body>
@@ -2878,14 +2882,14 @@
        ===================================================================== */
     async function processRecurringTransactions() {
       const today = todayISO();
-      const masters = appState.transactions.filter(tx => tx.recurring && tx.recurring !== 'none' && !tx.generatedFromId && tx.nextRunDate);
+      const masters = appState.transactions.filter(tx => tx.recurring && tx.recurring !== 'none' && !tx.generatedFromId && tx.nextRunDate && !tx.recurringPaused);
       const toAdd = [];
       const toUpdate = [];
 
       for (const m of masters) {
         let next = m.nextRunDate;
         let guard = 0;
-        while (next <= today && guard < 36) {
+        while (next <= today && (!m.recurringEnd || next <= m.recurringEnd) && guard < 36) {
           guard++;
           const dedupeKey = `${m.id}_${next}`;
           const exists = appState.transactions.some(x => x.dedupeKey === dedupeKey);
@@ -2906,6 +2910,10 @@
           else if (m.recurring === 'monthly') next = addMonthsISO(next, 1);
           else if (m.recurring === 'yearly') next = addMonthsISO(next, 12);
           else break;
+          if (m.recurring === 'monthly' || m.recurring === 'yearly') {
+            const ym = next.slice(0, 7);
+            next = `${ym}-${String(Math.min(Number(m.date.slice(8, 10)), daysInMonth(ym))).padStart(2, '0')}`;
+          }
         }
         if (next !== m.nextRunDate) {
           toUpdate.push({ ...m, nextRunDate: next });
@@ -4673,6 +4681,7 @@
             }
 
             const record = {
+              ...(isEdit ? initial : {}),
               id: isEdit ? initial.id : uid('tx'),
               type: currentType,
               amount,
@@ -6141,10 +6150,11 @@
         return false;
       }
       try {
+        await takeSnapshot('before-restore');
         await idbTxAtomic(ALL_STORES, (tObj) => {
           ALL_STORES.forEach(sName => {
             const store = tObj.objectStore(sName);
-            if (mode === 'replace') store.clear();
+            if (mode === 'replace' && Array.isArray(payload.data[sName])) store.clear();
             const items = payload.data[sName];
             if (Array.isArray(items)) {
               items.forEach(item => {
@@ -6476,6 +6486,7 @@
               panel.querySelector('#rst-exp').onclick = exportJSONBackup;
               panel.querySelector('#rst-confirm').onclick = async () => {
                 if (panel.querySelector('#rst-word').value.trim().toUpperCase() !== 'RESET') return;
+                await takeSnapshot('before-reset');
                 await idbTxAtomic(ALL_STORES, tObj => ALL_STORES.forEach(s => tObj.objectStore(s).clear()));
                 closeModal();
                 await loadAllData();
@@ -6722,6 +6733,8 @@
         bindGlobalEvents();
         await openDatabase();
         await loadAllData();
+        applyTheme();
+        await takeSnapshot('daily');
         await processRecurringTransactions();
         if (appState.settings.pinEnabled && appState.settings.lockOnRestart) {
           appState.locked = true;
@@ -6741,6 +6754,96 @@
         `;
       }
     }
+
+    /* ===== Snapshots (separate DB, HISHAB_DB untouched), theme, schedules ===== */
+    const L = (bn, en) => appState.settings.language === 'en' ? en : bn;
+    function snapDb() {
+      return new Promise((res, rej) => {
+        const r = indexedDB.open('HISHAB_SNAPSHOTS', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('snapshots', { keyPath: 'id' });
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+    }
+    async function snapRun(mode, fn) {
+      const db = await snapDb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction('snapshots', mode);
+        const q = fn(tx.objectStore('snapshots'));
+        tx.oncomplete = () => { db.close(); res(q && q.result); };
+        tx.onerror = tx.onabort = () => { db.close(); rej(tx.error); };
+      });
+    }
+    async function takeSnapshot(reason) {
+      try {
+        const data = {};
+        for (const s of ALL_STORES) data[s] = await idbGetAll(s);
+        if (!data.transactions.length && !data.accounts.length) return;
+        const all = await snapRun('readonly', s => s.getAll());
+        const today = todayISO();
+        if (reason === 'daily' && all.some(x => x.day === today)) return;
+        const id = all.length ? Date.now() : 1; // id 1 = first pre-update copy, never pruned
+        await snapRun('readwrite', s => s.put({ id, day: today, reason, payload: { app: 'HISHAB', backupVersion: APP_BACKUP_VERSION, schemaVersion: DB_VERSION, exportedAt: new Date().toISOString(), data } }));
+        const old = all.filter(x => x.id !== 1).sort((a, b) => b.id - a.id).slice(4);
+        for (const o of old) await snapRun('readwrite', s => s.delete(o.id));
+      } catch (e) { console.warn('Snapshot failed', e); }
+    }
+    const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
+    function applyTheme() {
+      const p = appState.settings.theme || 'dark';
+      const v = p === 'system' ? (lightQuery.matches ? 'light' : 'dark') : p;
+      document.documentElement.dataset.theme = v;
+      document.documentElement.classList.toggle('dark', v === 'dark');
+      document.querySelector('meta[name="theme-color"]').content = v === 'light' ? '#F7F8FA' : '#090d11';
+    }
+    lightQuery.addEventListener('change', applyTheme);
+    const baseSettingsView = renderSettingsView;
+    renderSettingsView = async function (root) {
+      await baseSettingsView(root);
+      root.querySelector('#x-settings')?.remove();
+      const box = document.createElement('div');
+      box.id = 'x-settings';
+      box.className = 'stack-sm';
+      if (appState.settingsTab === 'general') {
+        const masters = appState.transactions.filter(x => x.recurring && x.recurring !== 'none' && !x.generatedFromId);
+        box.innerHTML = `<div class="card stack-sm"><h3 class="card-title">${L('থিম', 'Theme')}</h3>
+          <select class="select" id="x-theme">${[['light', L('লাইট', 'Light')], ['dark', L('ডার্ক', 'Dark')], ['system', L('সিস্টেম', 'System')]].map(([v, n]) => `<option value="${v}" ${appState.settings.theme === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div class="card stack-sm"><h3 class="card-title">${L('পুনরাবৃত্ত লেনদেন', 'Recurring schedules')}</h3>
+          ${masters.map(m => `<div class="row-wrap" data-id="${esc(m.id)}"><span>${esc(m.description || getCategoryName(findCategory(m.categoryId)))} · ${esc(fmtMoney(m.amount))} · ${esc(t('tx.' + m.recurring))}</span>
+            <label>${L('শেষ তারিখ', 'End date')} <input type="date" class="input x-end" value="${esc(m.recurringEnd || '')}"></label>
+            <button type="button" class="btn btn-secondary btn-sm x-pause">${m.recurringPaused ? L('চালু করুন', 'Resume') : L('বিরতি', 'Pause')}</button>
+            <button type="button" class="btn btn-danger btn-sm x-stop">${L('শিডিউল মুছুন', 'Delete schedule')}</button></div>`).join('') || `<p class="hint-text">${L('কোনো শিডিউল নেই। লেনদেন যোগ করার সময় পুনরাবৃত্তি বেছে নিন।', 'No schedules. Choose a repeat option when adding a transaction.')}</p>`}</div>`;
+      } else if (appState.settingsTab === 'backup') {
+        const snaps = (await snapRun('readonly', s => s.getAll()).catch(() => [])).reverse();
+        box.innerHTML = `<div class="card stack-sm"><h3 class="card-title">${L('স্বয়ংক্রিয় স্ন্যাপশট', 'Automatic snapshots')}</h3>
+          <p class="hint-text">${L('এগুলো এই ডিভাইসেই থাকে। ব্রাউজার ডেটা মুছলে বা ফোন হারালে এগুলোও হারাবে, তাই JSON ব্যাকআপ আলাদা রাখুন।', 'These stay on this device. Clearing browser data or losing the phone removes them too, so keep a JSON backup elsewhere.')}</p>
+          ${snaps.map(x => `<div class="row-wrap" data-id="${x.id}"><span class="num">${esc(fmtDate(x.day))} · ${localizeDigits(x.payload.data.transactions.length)} ${L('লেনদেন', 'transactions')}</span>
+            <button type="button" class="btn btn-secondary btn-sm x-get">${L('হারানো রেকর্ড ফেরান', 'Recover missing records')}</button></div>`).join('')}</div>`;
+      } else return;
+      root.appendChild(box);
+      box.querySelector('#x-theme')?.addEventListener('change', async e => { await saveSetting('theme', e.target.value); applyTheme(); });
+      const update = async (el, change) => {
+        const m = appState.transactions.find(x => x.id === el.closest('[data-id]').dataset.id);
+        const next = { ...m, ...change(m) };
+        await idbPut('transactions', next);
+        Object.assign(m, next);
+        await processRecurringTransactions();
+        renderApp();
+      };
+      box.querySelectorAll('.x-end').forEach(el => el.onchange = () => update(el, () => ({ recurringEnd: el.value || null })));
+      box.querySelectorAll('.x-pause').forEach(el => el.onclick = () => update(el, m => {
+        if (!m.recurringPaused) return { recurringPaused: true };
+        let n = m.nextRunDate; // skip the paused period
+        const step = { daily: d => addDaysISO(d, 1), weekly: d => addDaysISO(d, 7), monthly: d => addMonthsISO(d, 1), yearly: d => addMonthsISO(d, 12) }[m.recurring];
+        while (n && n < todayISO()) n = step(n);
+        return { recurringPaused: false, nextRunDate: n };
+      }));
+      box.querySelectorAll('.x-stop').forEach(el => el.onclick = () => confirmModal({ title: L('শিডিউল মুছবেন?', 'Delete schedule?'), message: L('আগের লেনদেনগুলো থাকবে।', 'Past transactions are kept.'), confirmLabel: L('মুছুন', 'Delete'), danger: true, onConfirm: () => update(el, () => ({ recurring: 'none', nextRunDate: null })) }));
+      box.querySelectorAll('.x-get').forEach(el => el.onclick = async () => {
+        const snap = await snapRun('readonly', s => s.get(Number(el.closest('[data-id]').dataset.id)));
+        confirmModal({ title: L('রেকর্ড ফেরাবেন?', 'Recover records?'), message: L('বর্তমান ডেটা বদলাবে না। শুধু যা নেই তা যোগ হবে, আগে মুছে ফেলা রেকর্ডও।', 'Current data is not changed. Only missing records are added, including ones you deleted.'), confirmLabel: L('ফেরান', 'Recover'), onConfirm: () => restoreFromBackup(snap.payload, 'merge') });
+      });
+    };
 
     bootstrap();
   </script>

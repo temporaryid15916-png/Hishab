@@ -1,10 +1,13 @@
 /* HISHAB Service Worker — Offline-First App Shell */
-const CACHE_NAME = 'hishab-shell-v1.0.0';
+const CACHE_NAME = 'hishab-shell-v1.1.0';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './icon.png'
+  './icon.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {
