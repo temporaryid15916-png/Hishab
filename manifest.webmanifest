@@ -1,0 +1,29 @@
+{
+  "id": "./",
+  "name": "HISHAB — Personal Finance",
+  "short_name": "HISHAB",
+  "description": "Your Money. Your Control. Offline-first personal income, expense, budget, savings, and debt management.",
+  "lang": "bn",
+  "dir": "ltr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090d11",
+  "theme_color": "#090d11",
+  "categories": ["finance", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
